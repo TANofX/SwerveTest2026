@@ -84,6 +84,57 @@ test {
 wpi.sim.addGui().defaultEnabled = true
 wpi.sim.addDriverstation()
 
+String readGit(File checkout, List<String> arguments) {
+    try {
+        def process = new ProcessBuilder(['git', '--no-optional-locks'] + arguments)
+            .directory(checkout)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+        def output = process.inputStream.withCloseable { it.getText('UTF-8') }
+        return process.waitFor() == 0 ? output.stripTrailing() : null
+    } catch (IOException ignored) {
+        return null
+    }
+}
+
+// Package the revision with the Java program so it follows the JAR on every deploy.
+def checkout = layout.projectDirectory.asFile
+def buildInfo = layout.buildDirectory.file('generated/robotBuild/frc-robot-build.txt')
+def generateRobotBuildInfo = tasks.register('generateRobotBuildInfo') {
+    outputs.file(buildInfo)
+    // HEAD or the working tree can change independently of Gradle's source inputs.
+    outputs.upToDateWhen { false }
+
+    doLast {
+        def commit = new File(checkout, '.git').exists()
+            ? readGit(checkout, ['log', '-1', '--encoding=UTF-8', '--format=%H%n%s'])
+            : null
+        def changes = commit == null ? null : readGit(checkout, [
+            'status', '--porcelain', '--untracked-files=normal', '--',
+            'src', 'vendordeps', 'gradle', 'gradlew', 'gradlew.bat',
+            'build.gradle', 'settings.gradle', 'gradle.properties', '.wpilib'
+        ])
+        def status = 'Unknown'
+        if (changes != null) {
+            status = changes.isEmpty() ? 'Clean' : 'Modified build inputs'
+        }
+
+        def lines = commit == null ? [] : commit.readLines()
+        def sha = lines ? lines[0] : 'Unknown'
+        def subject = lines.size() > 1 ? lines[1] : ''
+        def content = "${sha}\n${subject}\n${status}\n"
+        def output = buildInfo.get().asFile
+        if (!output.isFile() || output.getText('UTF-8') != content) {
+            output.parentFile.mkdirs()
+            output.setText(content, 'UTF-8')
+        }
+    }
+}
+
+tasks.named('processResources') {
+    from(generateRobotBuildInfo)
+}
+
 // Setting up my Jar File. In this case, adding all libraries into the main jar ('fat jar')
 // in order to make them all available at runtime. Also adding the manifest so WPILib
 // knows where to look for our Robot Class.
